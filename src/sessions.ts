@@ -34,6 +34,8 @@ export interface CompletionSession {
   inline: boolean;
   /** The user dismissed the ghost; don't re-create it on note focus. */
   ghostDismissed?: boolean;
+  /** False once the target note was edited mid-generation (no inline ghost; sidebar only). */
+  anchorValid?: boolean;
   cacheUsage?: CacheUsage;
 }
 

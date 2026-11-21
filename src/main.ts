@@ -1,4 +1,4 @@
-import { Plugin, Notice, Editor, TFile, TFolder, TAbstractFile, Modal, App, SuggestModal } from "obsidian";
+import { Plugin, Notice, Editor, TFile, TFolder, TAbstractFile, MarkdownView, Modal, App, SuggestModal } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import {
   GhostwriterSettings,
@@ -568,6 +568,7 @@ export default class GhostwriterPlugin extends Plugin {
   hasAcceptableSession(view: EditorView): boolean {
     return this.sessions.some((s) => {
       if (s.view !== view || s.status !== "done" || !s.completion || s.ghostDismissed) return false;
+      if (s.anchorValid === false) return true; // note edited: accept inserts at the current cursor
       try {
         // Refuse stale accepts after the note has been edited.
         return view.state.doc === s.doc;
@@ -707,6 +708,7 @@ export default class GhostwriterPlugin extends Plugin {
       anchorOffset: cursorPos,
       doc: view.state.doc,
       inline: !this.settings.previewMode,
+      anchorValid: true,
     };
     this.sessions.unshift(session);
     this.activeSessionId = session.id;
@@ -1175,18 +1177,21 @@ export default class GhostwriterPlugin extends Plugin {
     this.cacheStatusBarEl.toggleClass("is-na", false);
   }
 
-  private sessionContextIsCurrent(
-    session: CompletionSession,
-    view: EditorView,
-    doc: typeof view.state.doc
-  ): boolean {
-    if (session.abort.signal.aborted || session.view !== view) return false;
-    // Moving the cursor / switching notes must NOT cancel generation. Only an edit
-    // to the target note invalidates the request (the anchor position would shift).
-    if (view.state.doc === doc) return true;
-    this.cancelSession(session.id);
-    this.popup.hide();
-    return false;
+  /** The request is still the live one for this view (note switches do not invalidate). */
+  private sessionIsLive(session: CompletionSession, view: EditorView, ac: AbortController): boolean {
+    return !ac.signal.aborted && session.view === view;
+  }
+
+  /**
+   * The target note was edited mid-generation. Do NOT abort the request: keep
+   * streaming into the session/sidebar, but drop the inline ghost because its
+   * anchor position is stale. Accepting inserts at the current cursor instead.
+   */
+  private markAnchorStale(session: CompletionSession, view: EditorView): void {
+    if (session.anchorValid === false) return;
+    session.anchorValid = false;
+    if (session.view === view) this.clearGhostInView(view);
+    if (this.isViewActive(view)) this.popup.hide();
   }
 
   /** True when this session is the only live one for its note (multi-session notes skip the ghost). */
@@ -1204,7 +1209,7 @@ export default class GhostwriterPlugin extends Plugin {
     const peek = this.settings.peekCoT;
     const sourceDoc = view.state.doc;
     const renderGhost = (): boolean =>
-      session.inline && this.ghostAllowedForNote(session);
+      session.inline && session.anchorValid !== false && this.ghostAllowedForNote(session);
 
     let accumulated = "";
 
@@ -1219,7 +1224,10 @@ export default class GhostwriterPlugin extends Plugin {
           if (peek && session.inline && this.isViewActive(view)) this.popup.appendThinking(delta);
         },
         onCompletionDelta: (delta) => {
-          if (!this.sessionContextIsCurrent(session, view, sourceDoc)) return;
+          if (!this.sessionIsLive(session, view, ac)) return;
+          if (session.anchorValid !== false && view.state.doc !== sourceDoc) {
+            this.markAnchorStale(session, view);
+          }
           accumulated += delta;
           session.completion = accumulated;
           session.updatedAt = Date.now();
@@ -1233,7 +1241,10 @@ export default class GhostwriterPlugin extends Plugin {
           if (renderGhost()) this.clearGhostInView(view);
         },
         onDone: (completion, thinking, cacheUsage) => {
-          if (!this.sessionContextIsCurrent(session, view, sourceDoc)) return;
+          if (!this.sessionIsLive(session, view, ac)) return;
+          if (session.anchorValid !== false && view.state.doc !== sourceDoc) {
+            this.markAnchorStale(session, view);
+          }
           session.completion = completion || accumulated;
           session.thinking = thinking || session.thinking;
           session.cacheUsage = cacheUsage;
@@ -1241,14 +1252,21 @@ export default class GhostwriterPlugin extends Plugin {
           session.updatedAt = Date.now();
           this.recordCacheUsage(cacheUsage);
           this.scheduleSessionsRefresh();
-          if (session.completion) {
+          if (session.anchorValid === false) {
+            // Stale anchor: no inline ghost; the sidebar still holds the result.
+            if (renderGhost()) this.clearGhostInView(view);
+            if (session.inline && this.isViewActive(view)) this.popup.hide();
+            if (session.completion) {
+              new Notice(`Note changed during generation; completion ready in the sidebar (${session.title})`, 6000);
+            }
+          } else if (session.completion) {
             if (renderGhost()) this.setGhostInView(view, { text: session.completion, pos });
             if (session.inline && this.isViewActive(view)) this.popup.showActions(view, pos);
           } else {
             if (renderGhost()) this.clearGhostInView(view);
             if (session.inline && this.isViewActive(view)) this.popup.hide();
           }
-          if (!this.isViewActive(view)) {
+          if (session.anchorValid !== false && !this.isViewActive(view)) {
             new Notice(`Completion ready: ${session.title} (Ghostwriter sessions sidebar)`, 5000);
           }
         },
@@ -1360,6 +1378,18 @@ export default class GhostwriterPlugin extends Plugin {
     }
   }
 
+  /** Find an open Markdown editor currently showing the given file. */
+  private findEditorForPath(path: string): { editor: Editor; view: EditorView } | null {
+    if (!path) return null;
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const mv = leaf.view;
+      if (!(mv instanceof MarkdownView) || mv.file?.path !== path) continue;
+      const view = (mv.editor as unknown as { cm?: EditorView }).cm;
+      if (view) return { editor: mv.editor, view };
+    }
+    return null;
+  }
+
   /** Insert text into the target file at a character offset (used when the original editor is gone). */
   private async insertIntoFile(path: string, offset: number, text: string): Promise<boolean> {
     const file = this.app.vault.getAbstractFileByPath(path);
@@ -1392,6 +1422,21 @@ export default class GhostwriterPlugin extends Plugin {
         inserted = true;
       } catch {
         inserted = false;
+      }
+    }
+    if (!inserted) {
+      // The target note changed mid-generation (or the original view was closed):
+      // insert at the current cursor of an open editor for that file when possible.
+      const target = this.findEditorForPath(session.filePath);
+      if (target) {
+        try {
+          const pos = target.editor.posToOffset(target.editor.getCursor("head"));
+          target.editor.replaceRange(text, target.editor.offsetToPos(pos), target.editor.offsetToPos(pos));
+          target.editor.setCursor(target.editor.offsetToPos(pos + text.length));
+          inserted = true;
+        } catch {
+          inserted = false;
+        }
       }
     }
     if (!inserted && session.filePath) {
