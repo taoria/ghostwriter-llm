@@ -1,7 +1,6 @@
-import { App, Notice, PluginSettingTab, Setting, TextComponent, DropdownComponent } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, DropdownComponent } from "obsidian";
 import type GhostwriterPlugin from "./main";
-import { ProviderProfile, AggregatedModel, activeProvider, activeMode, parseCustomHeaders } from "./settings";
-import { fetchModels } from "./completionService";
+import { ProviderProfile, AggregatedModel, activeProvider, activeMode } from "./settings";
 import { SummaryEntry } from "./summaryService";
 import {
   DEFAULT_SYSTEM_PROMPT,
@@ -61,7 +60,7 @@ export class GhostwriterSettingTab extends PluginSettingTab {
       await this.plugin.saveSettings();
     };
 
-    section("Providers", "Save multiple OpenAI-compatible providers, switch between them, and fetch their model list.");
+    section("Providers", "Save multiple OpenAI-compatible connections in a pool. Models are chosen per writing mode (generation) and per summary binding, not per provider.");
     if (s().providers.length > 0) {
       new Setting(containerEl)
         .setName("Provider to edit")
@@ -176,37 +175,9 @@ export class GhostwriterSettingTab extends PluginSettingTab {
               await syncActive({ apiKey: value });
             });
         });
-
-      this.addModelFieldWithFetch(
-        containerEl,
-        "Model",
-        "Type a model id manually, or fetch the list from the provider and pick one.",
-        {
-          get: () => active.model,
-          set: async (value) => {
-            await syncActive({ model: value });
-          },
-          placeholder: "gpt-4o-mini",
-        }
-      );
     }
 
-    this.addAggregatedModelPicker(
-      containerEl,
-      "Generation model",
-      "Model used for completions. Fetched from every provider in the pool; picking one binds the generation provider automatically.",
-      {
-        get: () => {
-          const st = s();
-          const pid = st.generationProviderId || st.activeProviderId || st.providers[0]?.id || "";
-          const p = st.providers.find((x) => x.id === pid);
-          return { providerId: pid, model: st.generationModel || p?.model || "" };
-        },
-        set: (providerId, model) => this.plugin.setGenerationModel(providerId, model),
-      }
-    );
-
-    section("Writing modes", "Each mode is a named preset of prompts, context, recall, CoT and summary settings. Providers, the summary folder/scan limit, and UI options stay global.");
+    section("Writing modes", "Each mode is a named preset of prompts, context, recall, CoT and summary settings. Providers form a global pool; the summary folder/scan limit and UI options stay global.");
 
     const modes = (): ModeProfile[] => s().modes;
     const currentMode = (): ModeProfile | undefined => activeMode(s());
@@ -300,7 +271,22 @@ export class GhostwriterSettingTab extends PluginSettingTab {
           });
       });
 
-    section("Generation limits", "Soft limits for the active writing mode. The request timeout and the hard token cap are in Advanced below.");
+    section("Generation", "Model and soft limits for the active writing mode. The request timeout and the hard token cap are in Advanced below.");
+
+    this.addAggregatedModelPicker(
+      containerEl,
+      "Generation model",
+      "Model used for completions in this writing mode. Fetched from every provider in the pool; picking one binds its provider automatically.",
+      {
+        get: () => {
+          const st = s();
+          const pid = st.generationProviderId || st.activeProviderId || st.providers[0]?.id || "";
+          const p = st.providers.find((x) => x.id === pid);
+          return { providerId: pid, model: st.generationModel || p?.model || "" };
+        },
+        set: (providerId, model) => this.plugin.setGenerationModel(providerId, model),
+      }
+    );
 
     new Setting(containerEl)
       .setName("Max words")
@@ -1015,12 +1001,6 @@ export class GhostwriterSettingTab extends PluginSettingTab {
       );
   }
 
-  /** Base URL / API key of the active provider profile. */
-  private activeConnection(): { apiBaseUrl: string; apiKey: string } {
-    const p = activeProvider(this.plugin.settings);
-    return { apiBaseUrl: p.apiBaseUrl, apiKey: p.apiKey };
-  }
-
   /** Aggregated provider/model picker (fetches models from every provider in the pool). */
   private addAggregatedModelPicker(
     container: HTMLElement,
@@ -1097,79 +1077,6 @@ export class GhostwriterSettingTab extends PluginSettingTab {
         })
         .catch((err) => console.warn("[ghostwriter] fetch models failed", err));
     }
-  }
-
-  /** Text field + "Fetch models" button; the fetched-models dropdown is placed right below the row. */
-  private addModelFieldWithFetch(
-    container: HTMLElement,
-    name: string,
-    desc: string,
-    opts: { get: () => string; set: (value: string) => Promise<void>; placeholder: string }
-  ): void {
-    let fetchedModels: string[] = [];
-    let textComp: TextComponent | null = null;
-    let dropdown: DropdownComponent | null = null;
-
-    const renderPick = (): void => {
-      pickContainer.empty();
-      dropdown = null;
-      if (!fetchedModels.length) return;
-      new Setting(pickContainer)
-        .setName("Fetched models")
-        .setDesc(`${fetchedModels.length} models reported by the endpoint. Pick one to fill the field.`)
-        .addDropdown((dd) => {
-          dropdown = dd;
-          dd.addOption("", "-- select a model --");
-          for (const m of fetchedModels) dd.addOption(m, m);
-          const cur = opts.get();
-          dd.setValue(fetchedModels.includes(cur) ? cur : "");
-          dd.onChange(async (m) => {
-            if (!m) return;
-            await opts.set(m);
-            textComp?.setValue(m);
-          });
-        });
-    };
-
-    const setting = new Setting(container)
-      .setName(name)
-      .setDesc(desc)
-      .addText((text) => {
-        textComp = text;
-        text
-          .setPlaceholder(opts.placeholder)
-          .setValue(opts.get())
-          .onChange(async (value) => {
-            await opts.set(value.trim());
-            const v = value.trim();
-            dropdown?.setValue(fetchedModels.includes(v) ? v : "");
-          });
-      })
-      .addButton((btn) => {
-        btn.setButtonText("Fetch models").onClick(async () => {
-          const { apiBaseUrl, apiKey } = this.activeConnection();
-          if (!apiBaseUrl.trim()) {
-            new Notice("Set an API Base URL first");
-            return;
-          }
-          btn.setDisabled(true).setButtonText("Fetching…");
-          try {
-            fetchedModels = await fetchModels(apiBaseUrl, apiKey, parseCustomHeaders(this.plugin.settings.customHeaders ?? ""));
-            if (!fetchedModels.length) new Notice("The provider returned no models");
-            else new Notice(`Found ${fetchedModels.length} models`);
-          } catch (err) {
-            new Notice(`Fetch models failed: ${(err as Error).message}`);
-          } finally {
-            btn.setDisabled(false).setButtonText("Fetch models");
-            renderPick();
-          }
-        });
-      });
-
-    const pickContainer = document.createElement("div");
-    pickContainer.className = "ghostwriter-model-pick";
-    setting.settingEl.insertAdjacentElement("afterend", pickContainer);
-    renderPick();
   }
 
   private async exportPrompts(): Promise<void> {

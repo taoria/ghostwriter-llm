@@ -457,6 +457,7 @@ export default class GhostwriterPlugin extends Plugin {
     this.settings.generationModel = model;
     if (model) p.model = model;
     await this.saveSettings();
+    this.scheduleSessionsRefresh();
   }
 
   /** Bind summaries to a pool provider/model (Summary recall). */
@@ -543,6 +544,7 @@ export default class GhostwriterPlugin extends Plugin {
     applyModeToSettings(s, target);
     await this.saveSettings();
     this.updateStatusBar();
+    this.scheduleSessionsRefresh();
     new Notice(`Writing mode: ${target.name}`);
   }
 

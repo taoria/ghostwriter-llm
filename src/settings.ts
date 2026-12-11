@@ -74,6 +74,9 @@ export interface HookItem {
 export interface ModeProfile {
   id: string;
   name: string;
+  /** Pool provider/model used for completions in this mode. */
+  generationProviderId: string;
+  generationModel: string;
   systemPrompt: string;
   promptTemplate: string;
   extraPrompt: string;
@@ -110,6 +113,8 @@ export interface ModeProfile {
 
 /** Fields that belong to the active mode; kept in sync with the top-level settings on every save. */
 export const MODE_KEYS = [
+  "generationProviderId",
+  "generationModel",
   "systemPrompt",
   "promptTemplate",
   "extraPrompt",
@@ -482,6 +487,8 @@ export function defaultModeProfiles(lang: PromptLanguage): ModeProfile[] {
     {
       id: MODE_IDS.note,
       name: zh ? "笔记模式" : "Note mode",
+      generationProviderId: "",
+      generationModel: "",
       systemPrompt: zh ? DEFAULT_SYSTEM_PROMPT_ZH : DEFAULT_SYSTEM_PROMPT,
       promptTemplate: zh ? DEFAULT_PROMPT_TEMPLATE_ZH : DEFAULT_PROMPT_TEMPLATE,
       extraPrompt: "",
@@ -514,6 +521,8 @@ export function defaultModeProfiles(lang: PromptLanguage): ModeProfile[] {
     {
       id: MODE_IDS.novel,
       name: zh ? "小说模式" : "Novel mode",
+      generationProviderId: "",
+      generationModel: "",
       systemPrompt: zh ? DEFAULT_NOVEL_SYSTEM_PROMPT_ZH : DEFAULT_NOVEL_SYSTEM_PROMPT,
       promptTemplate: zh ? DEFAULT_NOVEL_PROMPT_TEMPLATE_ZH : DEFAULT_NOVEL_PROMPT_TEMPLATE,
       extraPrompt: "",
@@ -546,6 +555,8 @@ export function defaultModeProfiles(lang: PromptLanguage): ModeProfile[] {
     {
       id: MODE_IDS.outline,
       name: zh ? "大纲设计模式" : "Outline mode",
+      generationProviderId: "",
+      generationModel: "",
       systemPrompt: zh ? DEFAULT_OUTLINE_SYSTEM_PROMPT_ZH : DEFAULT_OUTLINE_SYSTEM_PROMPT,
       promptTemplate: zh ? DEFAULT_OUTLINE_PROMPT_TEMPLATE_ZH : DEFAULT_OUTLINE_PROMPT_TEMPLATE,
       extraPrompt: "",
@@ -828,6 +839,8 @@ function coerceModeNumbers(m: ModeProfile): void {
     (t) => t !== m.cotTag && t !== m.completionTag
   );
   if (typeof m.summaryProviderId !== "string") m.summaryProviderId = "";
+  if (typeof m.generationProviderId !== "string") m.generationProviderId = "";
+  if (typeof m.generationModel !== "string") m.generationModel = "";
   if (typeof m.inNoteSummaryPrompt !== "string") m.inNoteSummaryPrompt = DEFAULT_NOVEL_SUMMARY_PROMPT_EN;
 }
 
@@ -929,6 +942,12 @@ export function migrateSettings(raw: unknown): GhostwriterSettings {
     s.activeModeId = normalized.preferredActiveId;
   }
   if (!s.modes.some((m) => m.id === s.activeModeId)) s.activeModeId = s.modes[0].id;
+  // Generation model moved from global to per-mode: seed every mode with the
+  // previously bound provider/model so no mode loses its selection.
+  for (const m of s.modes) {
+    if (!m.generationProviderId) m.generationProviderId = s.generationProviderId;
+    if (!m.generationModel) m.generationModel = s.generationModel;
+  }
   const mode = s.modes.find((m) => m.id === s.activeModeId) ?? s.modes[0];
   applyModeToSettings(s, mode);
 

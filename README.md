@@ -25,16 +25,18 @@ Set `OBSIDIAN_PLUGIN_DEST` to publish elsewhere; `npm run publish` republishes w
 
 ## Providers & Models
 
-Providers form a **pool**: each entry stores a Base URL, API key and an optional default model. Providers are not tied to writing modes. Two independent model bindings choose from the pool:
+Providers form a **pool**: each entry stores a Base URL and API key. They are not tied to writing modes; a model choice determines which provider serves it.
 
-- **Generation model** (Providers) — used for completions and the sidebar instruction bar. Picking a model binds its provider automatically.
+There are exactly two model settings, both per writing mode:
+
+- **Generation model** (Generation, per mode) — used for completions and the sidebar instruction bar.
 - **Summary model** (Summary recall, per mode) — used for note and in-note summaries, so generation and summarization can run on **different providers**.
 
 Both pickers aggregate `/models` from **every** provider (using that provider's own Base URL/key), cache the result per connection, and re-fetch with the **Fetch models** / refresh button.
 
 ## Writing Modes
 
-A mode is a named preset owning the system prompt, prompt template, extra prompt, message roles, CoT, word/temperature limits, recall settings, context strategy and summary settings. Three ship built in (Chinese or English via **Default prompt language**):
+A mode is a named preset owning the generation model, system prompt, prompt template, extra prompt, message roles, CoT, word/temperature limits, recall settings, context strategy and summary settings. Three ship built in (Chinese or English via **Default prompt language**):
 
 | Mode | Context strategy |
 | --- | --- |
