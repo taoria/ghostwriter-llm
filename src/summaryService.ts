@@ -1,5 +1,5 @@
 import { App, Notice, TFile, TFolder, Vault, requestUrl } from "obsidian";
-import { GhostwriterSettings, activeProvider, parseCustomHeaders, DEFAULT_SUMMARY_SYSTEM_PROMPT } from "./settings";
+import { GhostwriterSettings, summaryProvider, summaryModelId, parseCustomHeaders, DEFAULT_SUMMARY_SYSTEM_PROMPT } from "./settings";
 import { apiError, parseSSEBody } from "./completionService";
 
 export interface SummaryEntry {
@@ -220,8 +220,9 @@ export class SummaryService {
     opts?: { systemPrompt?: string; maxWords?: number }
   ): Promise<string> {
     const s = this.settings();
-    if (!s.summaryModel) throw new Error("No summary model configured (Settings → Summary recall → Summary model)");
-    const provider = activeProvider(s);
+    const provider = summaryProvider(s);
+    const model = summaryModelId(s);
+    if (!model) throw new Error("No summary model configured (Settings → Summary recall → Summary model)");
     if (!provider.apiBaseUrl.trim()) throw new Error("No API Base URL configured");
     const url = joinUrl(provider.apiBaseUrl, "chat/completions");
     const maxWords = opts?.maxWords ?? s.summaryMaxWords;
@@ -236,7 +237,7 @@ export class SummaryService {
     // body contains typographic quotes (HTTP 500), and SSE is the reliable path.
     const attempt = async (maxTokens: number): Promise<{ text: string; finishReason: string }> => {
       const body = JSON.stringify({
-        model: s.summaryModel,
+        model,
         messages: [
           { role: "system", content: sys },
           { role: "user", content: noteText },

@@ -1,6 +1,7 @@
 import { ItemView, Notice, WorkspaceLeaf, setIcon } from "obsidian";
 import type GhostwriterPlugin from "./main";
 import { CompletionSession, sessionElapsed } from "./sessions";
+import type { AggregatedModel } from "./settings";
 
 export const VIEW_TYPE_SESSIONS = "ghostwriter-sessions";
 
@@ -20,7 +21,6 @@ export class SessionsView extends ItemView {
   private listEl: HTMLElement | null = null;
   private runningEl: HTMLElement | null = null;
   private inputEl: HTMLInputElement | null = null;
-  private providerSelect: HTMLSelectElement | null = null;
   private modelSelect: HTMLSelectElement | null = null;
   private modelRefreshBtn: HTMLButtonElement | null = null;
   private modelsLoading = false;
@@ -55,7 +55,6 @@ export class SessionsView extends ItemView {
     this.listEl = null;
     this.runningEl = null;
     this.inputEl = null;
-    this.providerSelect = null;
     this.modelSelect = null;
     this.modelRefreshBtn = null;
     this.sliderEl = null;
@@ -87,37 +86,31 @@ export class SessionsView extends ItemView {
     const top = composer.createDiv({ cls: "ghostwriter-composer-top" });
     top.createSpan({ cls: "ghostwriter-composer-label", text: "Model" });
 
-    const providerSelect = top.createEl("select", {
-      cls: "ghostwriter-composer-select ghostwriter-composer-provider",
-      attr: { "aria-label": "Provider" },
-    });
-    this.providerSelect = providerSelect;
-    this.fillProviderOptions();
-    providerSelect.addEventListener("change", () => {
-      void this.onProviderSelected(providerSelect.value);
-    });
-
     const refresh = top.createEl("button", {
       cls: "ghostwriter-composer-refresh",
-      attr: { "aria-label": "Fetch / refresh the model list" },
+      attr: { "aria-label": "Fetch / refresh models from every provider" },
     });
     setIcon(refresh, "refresh-cw");
     this.modelRefreshBtn = refresh;
     refresh.addEventListener("click", (e) => {
       e.preventDefault();
-      void this.loadModels(true, true);
+      void this.loadAllModels(true, true);
     });
 
     const modelSelect = composer.createEl("select", {
       cls: "ghostwriter-composer-select ghostwriter-composer-modellist",
-      attr: { "aria-label": "Model" },
+      attr: { "aria-label": "Model (all providers)" },
     });
     this.modelSelect = modelSelect;
-    this.seedModelOptions();
+    this.renderModelOptions(this.plugin.cachedAllModels());
     modelSelect.addEventListener("change", () => {
-      if (modelSelect.value) void this.plugin.setActiveModel(modelSelect.value);
+      const idx = modelSelect.value.indexOf("::");
+      if (idx < 0) return;
+      const providerId = modelSelect.value.slice(0, idx);
+      const model = modelSelect.value.slice(idx + 2);
+      if (providerId && model) void this.plugin.setGenerationModel(providerId, model);
     });
-    void this.loadModels(false, false);
+    void this.loadAllModels(false, false);
 
     const row = composer.createDiv({ cls: "ghostwriter-composer-row" });
     const input = row.createEl("input", {
@@ -226,62 +219,70 @@ export class SessionsView extends ItemView {
     }
   }
 
-  private activeProvider() {
+  /** Current completion binding as "providerId::model". */
+  private currentGenerationKey(): string {
     const s = this.plugin.settings;
-    return s.providers.find((p) => p.id === s.activeProviderId) ?? s.providers[0];
+    const pid = s.generationProviderId || s.activeProviderId;
+    const p = s.providers.find((x) => x.id === pid) ?? s.providers[0];
+    const model = (s.generationModel || p?.model || "").trim();
+    return pid && model ? `${pid}::${model}` : "";
   }
 
-  private fillProviderOptions(): void {
-    if (!this.providerSelect) return;
-    const s = this.plugin.settings;
-    this.providerSelect.empty();
-    for (const p of s.providers) {
-      const option = this.providerSelect.createEl("option", { text: p.name || p.id });
-      option.value = p.id;
-      if (p.id === s.activeProviderId) option.selected = true;
+  /** Render the aggregated provider/model list (one <optgroup> per provider). */
+  private renderModelOptions(models: AggregatedModel[]): void {
+    const select = this.modelSelect;
+    if (!select) return;
+    select.empty();
+    const curKey = this.currentGenerationKey();
+    const sep = curKey.indexOf("::");
+    const curPid = sep >= 0 ? curKey.slice(0, sep) : "";
+    const curModel = sep >= 0 ? curKey.slice(sep + 2) : "";
+    const groups = new Map<string, HTMLOptGroupElement>();
+    const groupFor = (pid: string, name: string): HTMLOptGroupElement => {
+      let g = groups.get(pid);
+      if (!g) {
+        g = select.createEl("optgroup");
+        g.label = name;
+        groups.set(pid, g);
+      }
+      return g;
+    };
+    let hasCurrent = false;
+    for (const m of models) {
+      const g = groupFor(m.providerId, m.providerName);
+      const opt = g.createEl("option", { text: m.model });
+      opt.value = `${m.providerId}::${m.model}`;
+      if (opt.value === curKey) {
+        opt.selected = true;
+        hasCurrent = true;
+      }
     }
-  }
-
-  private seedModelOptions(): void {
-    const p = this.activeProvider();
-    this.setModelOptions(p?.model ? [p.model] : [], p?.model ?? "");
-  }
-
-  private setModelOptions(models: string[], selected: string): void {
-    if (!this.modelSelect) return;
-    const list = selected && !models.includes(selected) ? [selected, ...models] : [...models];
-    this.modelSelect.empty();
-    for (const m of list) {
-      const option = this.modelSelect.createEl("option", { text: m });
-      option.value = m;
-      if (m === selected) option.selected = true;
+    if (curKey && !hasCurrent) {
+      const p = this.plugin.settings.providers.find((x) => x.id === curPid);
+      const g = groupFor(curPid || "current", p?.name || curPid || "current");
+      const opt = g.createEl("option", { text: curModel });
+      opt.value = curKey;
+      opt.selected = true;
     }
-    if (!list.length) {
-      const option = this.modelSelect.createEl("option", { text: "(no models)" });
-      option.value = "";
-    }
+    if (curKey) select.value = curKey;
   }
 
-  /** Load the active provider's model list from cache, or fetch it. */
-  private async loadModels(force: boolean, notify: boolean): Promise<void> {
-    const p = this.activeProvider();
-    if (!p) return;
-    const activeId = p.id;
+  /** Load every provider's model list from cache, or fetch them all. */
+  private async loadAllModels(force: boolean, notify: boolean): Promise<void> {
     const token = ++this.modelLoadToken;
     this.modelsLoading = true;
     if (this.modelRefreshBtn) {
       this.modelRefreshBtn.disabled = true;
       this.modelRefreshBtn.addClass("is-loading");
     }
-    // Show the cached list (or the current model) immediately.
-    const cached = this.plugin.cachedProviderModels(activeId);
-    this.setModelOptions(cached ?? (p.model ? [p.model] : []), p.model ?? "");
+    this.renderModelOptions(this.plugin.cachedAllModels());
     try {
-      const models = await this.plugin.fetchProviderModels(activeId, force);
+      const models = await this.plugin.fetchAllModels(force);
       if (token !== this.modelLoadToken) return;
-      const cur = this.activeProvider()?.model ?? "";
-      this.setModelOptions(models, cur);
-      if (notify) new Notice(models.length ? `Found ${models.length} models` : "The provider returned no models");
+      this.renderModelOptions(models);
+      if (notify) {
+        new Notice(models.length ? `Found ${models.length} models across providers` : "No models returned");
+      }
     } catch (err) {
       if (token !== this.modelLoadToken) return;
       if (notify) new Notice(`Fetch models failed: ${(err as Error).message}`);
@@ -295,11 +296,6 @@ export class SessionsView extends ItemView {
         }
       }
     }
-  }
-
-  private async onProviderSelected(id: string): Promise<void> {
-    await this.plugin.switchProvider(id);
-    await this.loadModels(false, false);
   }
 
   private send(): void {
@@ -327,21 +323,13 @@ export class SessionsView extends ItemView {
       this.runningEl.style.display = running ? "" : "none";
       this.runningEl.setText(`${running} running`);
     }
-    // The provider list may have changed in settings; keep both selectors fresh.
-    const activeId = this.plugin.settings.activeProviderId;
-    if (
-      this.providerSelect &&
-      (this.providerSelect.value !== activeId ||
-        this.providerSelect.options.length !== this.plugin.settings.providers.length)
-    ) {
-      this.fillProviderOptions();
-      void this.loadModels(false, false);
-    }
+    // Keep the aggregated model selector aligned with the generation binding.
     if (this.modelSelect && !this.modelsLoading) {
-      const cur = this.activeProvider()?.model ?? "";
-      if (cur && this.modelSelect.value !== cur) {
-        const has = Array.from(this.modelSelect.options).some((o) => o.value === cur);
-        if (has) this.modelSelect.value = cur;
+      const key = this.currentGenerationKey();
+      if (key && this.modelSelect.value !== key) {
+        const has = Array.from(this.modelSelect.options).some((o) => o.value === key);
+        if (has) this.modelSelect.value = key;
+        else this.renderModelOptions(this.plugin.cachedAllModels());
       }
     }
     this.syncSliderRange();

@@ -4,7 +4,8 @@ import * as nodeHttp from "http";
 import {
   GhostwriterSettings,
   MessageRole,
-  activeProvider,
+  generationProvider,
+  generationModelId,
   parseCustomHeaders,
   DEFAULT_PROMPT_TEMPLATE,
   DEFAULT_COT_TEMPLATE,
@@ -562,7 +563,7 @@ export class CompletionService {
     const h: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    const key = activeProvider(s).apiKey;
+    const key = generationProvider(s).apiKey;
     if (key) h["Authorization"] = `Bearer ${key}`;
     return Object.assign(h, parseCustomHeaders(s.customHeaders));
   }
@@ -581,7 +582,7 @@ export class CompletionService {
   } {
     const s = this.settings();
     return {
-      model: activeProvider(s).model,
+      model: generationModelId(s),
       messages: buildMessages(params, s),
       max_tokens: s.maxTokens,
       temperature: s.temperature,
@@ -596,7 +597,7 @@ export class CompletionService {
     signal: AbortSignal
   ): Promise<void> {
     const s = this.settings();
-    const provider = activeProvider(s);
+    const provider = generationProvider(s);
     if (!provider.apiBaseUrl.trim()) {
       cb.onError(new Error("No API Base URL configured (Settings → Providers)"));
       return;
@@ -657,7 +658,7 @@ export class CompletionService {
     }
     console.error(
       "[ghostwriter] completion failed",
-      { url, model: activeProvider(s).model, stream: s.stream, messagesChars, error: err }
+      { url, model: generationModelId(s), stream: s.stream, messagesChars, error: err }
     );
   }
 

@@ -1,6 +1,6 @@
 import { App, Notice, PluginSettingTab, Setting, TextComponent, DropdownComponent } from "obsidian";
 import type GhostwriterPlugin from "./main";
-import { ProviderProfile, activeProvider, activeMode, parseCustomHeaders } from "./settings";
+import { ProviderProfile, AggregatedModel, activeProvider, activeMode, parseCustomHeaders } from "./settings";
 import { fetchModels } from "./completionService";
 import { SummaryEntry } from "./summaryService";
 import {
@@ -64,8 +64,8 @@ export class GhostwriterSettingTab extends PluginSettingTab {
     section("Providers", "Save multiple OpenAI-compatible providers, switch between them, and fetch their model list.");
     if (s().providers.length > 0) {
       new Setting(containerEl)
-        .setName("Active provider")
-        .setDesc("Switching loads the saved Base URL, API key and model of that profile.")
+        .setName("Provider to edit")
+        .setDesc("Loads this profile's Base URL, API key and default model into the fields below. Generation and summary models are chosen separately.")
         .addDropdown((dd) => {
           const opts: Record<string, string> = {};
           for (const p of s().providers) opts[p.id] = p.name || p.id;
@@ -80,7 +80,7 @@ export class GhostwriterSettingTab extends PluginSettingTab {
           btn.setButtonText("Delete")
             .setIcon("trash")
             .setClass("mod-warning")
-            .setTooltip("Delete the active provider profile")
+            .setTooltip("Delete this provider profile")
             .onClick(async () => {
               const st = s();
               const idx = st.providers.findIndex((p) => p.id === st.activeProviderId);
@@ -96,6 +96,16 @@ export class GhostwriterSettingTab extends PluginSettingTab {
                 new Notice("Last profile deleted; recreated a Default profile");
               } else {
                 new Notice("Provider deleted");
+              }
+              if (removed) {
+                if (st.generationProviderId === removed.id) {
+                  st.generationProviderId = st.providers[0].id;
+                  st.generationModel = st.providers[0].model;
+                }
+                for (const m of st.modes) {
+                  if (m.summaryProviderId === removed.id) m.summaryProviderId = "";
+                }
+                if (st.summaryProviderId === removed.id) st.summaryProviderId = "";
               }
               await this.plugin.switchProvider(st.providers[0].id);
               this.display();
@@ -180,6 +190,21 @@ export class GhostwriterSettingTab extends PluginSettingTab {
         }
       );
     }
+
+    this.addAggregatedModelPicker(
+      containerEl,
+      "Generation model",
+      "Model used for completions. Fetched from every provider in the pool; picking one binds the generation provider automatically.",
+      {
+        get: () => {
+          const st = s();
+          const pid = st.generationProviderId || st.activeProviderId || st.providers[0]?.id || "";
+          const p = st.providers.find((x) => x.id === pid);
+          return { providerId: pid, model: st.generationModel || p?.model || "" };
+        },
+        set: (providerId, model) => this.plugin.setGenerationModel(providerId, model),
+      }
+    );
 
     section("Writing modes", "Each mode is a named preset of prompts, context, recall, CoT and summary settings. Providers, the summary folder/scan limit, and UI options stay global.");
 
@@ -495,17 +520,18 @@ export class GhostwriterSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addModelFieldWithFetch(
+    this.addAggregatedModelPicker(
       containerEl,
       "Summary model",
-      "The model used to generate summaries (typically a cheaper/faster one such as gpt-4o-mini). Fetch models uses the active provider's Base URL and API key.",
+      "Model used to generate summaries. Fetched from every provider in the pool; picking one binds the summary provider automatically and keeps generation on its own provider.",
       {
-        get: () => this.plugin.settings.summaryModel,
-        set: async (value) => {
-          this.plugin.settings.summaryModel = value;
-          await this.plugin.saveSettings();
+        get: () => {
+          const st = s();
+          const pid = st.summaryProviderId || st.generationProviderId || st.activeProviderId || st.providers[0]?.id || "";
+          const p = st.providers.find((x) => x.id === pid);
+          return { providerId: pid, model: st.summaryModel || p?.model || "" };
         },
-        placeholder: "gpt-4o-mini",
+        set: (providerId, model) => this.plugin.setSummaryModel(providerId, model),
       }
     );
 
@@ -993,6 +1019,84 @@ export class GhostwriterSettingTab extends PluginSettingTab {
   private activeConnection(): { apiBaseUrl: string; apiKey: string } {
     const p = activeProvider(this.plugin.settings);
     return { apiBaseUrl: p.apiBaseUrl, apiKey: p.apiKey };
+  }
+
+  /** Aggregated provider/model picker (fetches models from every provider in the pool). */
+  private addAggregatedModelPicker(
+    container: HTMLElement,
+    name: string,
+    desc: string,
+    opts: {
+      get: () => { providerId: string; model: string };
+      set: (providerId: string, model: string) => Promise<void>;
+    }
+  ): void {
+    let models: AggregatedModel[] = this.plugin.cachedAllModels();
+    let dropdown: DropdownComponent | null = null;
+
+    const splitKey = (key: string): { providerId: string; model: string } | null => {
+      const idx = key.indexOf("::");
+      if (idx < 0) return null;
+      return { providerId: key.slice(0, idx), model: key.slice(idx + 2) };
+    };
+    const keyOf = (providerId: string, model: string): string => `${providerId}::${model}`;
+
+    const render = (): void => {
+      if (!dropdown) return;
+      const cur = opts.get();
+      const curKey = keyOf(cur.providerId, cur.model);
+      const options: Record<string, string> = {};
+      for (const m of models) {
+        options[keyOf(m.providerId, m.model)] = `${m.model} · ${m.providerName}`;
+      }
+      if ((cur.providerId || cur.model) && options[curKey] === undefined) {
+        const p = this.plugin.settings.providers.find((x) => x.id === cur.providerId);
+        options[curKey] = `${cur.model || "?"} · ${p?.name || cur.providerId || "current"}`;
+      }
+      dropdown.selectEl.empty();
+      dropdown.addOption("", "-- select a model --");
+      for (const [value, label] of Object.entries(options)) dropdown.addOption(value, label);
+      dropdown.setValue(options[curKey] !== undefined ? curKey : "");
+    };
+
+    new Setting(container)
+      .setName(name)
+      .setDesc(desc)
+      .addDropdown((dd) => {
+        dropdown = dd;
+        dd.addOption("", "-- select a model --");
+        dd.onChange(async (value) => {
+          const parsed = splitKey(value);
+          if (!parsed) return;
+          await opts.set(parsed.providerId, parsed.model);
+          render();
+        });
+      })
+      .addButton((btn) => {
+        btn.setButtonText("Fetch models").onClick(async () => {
+          btn.setDisabled(true).setButtonText("Fetching…");
+          try {
+            models = await this.plugin.fetchAllModels(true);
+            render();
+            new Notice(models.length ? `Found ${models.length} models across providers` : "No models returned");
+          } catch (err) {
+            new Notice(`Fetch models failed: ${(err as Error).message}`);
+          } finally {
+            btn.setDisabled(false).setButtonText("Fetch models");
+          }
+        });
+      });
+
+    render();
+    if (!models.length && this.plugin.settings.providers.length) {
+      void this.plugin
+        .fetchAllModels(false)
+        .then((list) => {
+          models = list;
+          render();
+        })
+        .catch((err) => console.warn("[ghostwriter] fetch models failed", err));
+    }
   }
 
   /** Text field + "Fetch models" button; the fetched-models dropdown is placed right below the row. */

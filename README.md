@@ -18,10 +18,19 @@ GitHub Copilot-style inline writing completion for Obsidian, using any OpenAI-co
 ## Quick Start
 
 1. `npm install && npm run build` — typechecks, bundles, and publishes to `test/test/.obsidian/plugins/ghostwriter-llm/`.
-2. In Obsidian → plugin settings, add a provider (Base URL, API key, model) and pick a writing mode.
+2. In Obsidian → plugin settings, add one or more providers to the pool, pick a **Generation model**, and choose a writing mode.
 3. Run `Trigger LLM completion at cursor`; accept with `Shift+Insert`, dismiss with `Escape`.
 
 Set `OBSIDIAN_PLUGIN_DEST` to publish elsewhere; `npm run publish` republishes without rebuilding.
+
+## Providers & Models
+
+Providers form a **pool**: each entry stores a Base URL, API key and an optional default model. Providers are not tied to writing modes. Two independent model bindings choose from the pool:
+
+- **Generation model** (Providers) — used for completions and the sidebar instruction bar. Picking a model binds its provider automatically.
+- **Summary model** (Summary recall, per mode) — used for note and in-note summaries, so generation and summarization can run on **different providers**.
+
+Both pickers aggregate `/models` from **every** provider (using that provider's own Base URL/key), cache the result per connection, and re-fetch with the **Fetch models** / refresh button.
 
 ## Writing Modes
 
@@ -56,6 +65,7 @@ Pin notes into every prompt via **Manage global context hooks** (settings or com
 - `Generate summary for current note` writes `summaries/summary-N.md` with `source:` frontmatter; the source note is never modified.
 - `Generate In-Note Summary` (`Mod+Shift+S`) inserts `> [Summary] …` after the selected paragraphs. In `in-note` mode, markers are detected anywhere in a line and the summarized text is replaced by the summaries.
 - Injection is configured per mode; the `Summary: ON/OFF` status-bar item toggles it for the session, and `Note summary: ON/OFF` excludes the current note.
+- Summaries use the mode's **Summary model** binding, so they can run on a different provider than completions.
 
 ## Prompt Preview
 
@@ -73,8 +83,8 @@ Enable **Background mode** to let completions keep running when you switch notes
 - If **more than one session is running for the same note**, inline ghosts are suppressed for that note to avoid conflicting previews; the sidebar still previews every session.
 - Editing the target note mid-generation does **not** cancel the request. The inline ghost is dropped (its anchor is stale), the finished completion stays in the sidebar, and Accept / the accept key inserts it at that note's current cursor.
 - In the focused note, the configured accept key (e.g. **Tab**) accepts a finished background session even if the ghost decoration was cleared by moving the cursor; the text is inserted at the session's saved anchor, not the current cursor.
-- The sidebar footer has an **instruction bar**: choose a provider and model, type a one-shot instruction, press Enter. It triggers a new completion at the last active note's cursor (the same mechanism as *Trigger LLM completion with an instruction*) — it is an instruction trigger, not a chat.
-- The model dropdown is filled from the provider's `/models` endpoint with the same connection settings as the settings page; the list is cached per base URL/key, and the **refresh** button re-fetches it. Picking a model updates the active provider.
+- The sidebar footer has an **instruction bar**: choose a model (grouped by provider), type a one-shot instruction, press Enter. It triggers a new completion at the last active note's cursor (the same mechanism as *Trigger LLM completion with an instruction*) — it is an instruction trigger, not a chat.
+- The model dropdown aggregates `/models` from every provider, caches the list per connection, and the **refresh** button re-fetches it. Picking a model binds the generation provider.
 - Below it, a **max_words slider** overrides `{max_words}` for that one completion. Its leftmost value is the active mode's max words; min / max / snap step are configurable under Display & shortcuts (defaults 256 / 4096 / 64), and `↺` resets to the mode default.
 
 When background mode is off, switching notes cancels the current suggestion (the previous behavior).

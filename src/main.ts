@@ -4,6 +4,7 @@ import {
   GhostwriterSettings,
   ModeProfile,
   ProviderProfile,
+  AggregatedModel,
   PromptLanguage,
   migrateSettings,
   captureActiveMode,
@@ -448,11 +449,21 @@ export default class GhostwriterPlugin extends Plugin {
     await this.saveSettings();
   }
 
-  /** Change the active provider's model (used by the sidebar instruction bar). */
-  async setActiveModel(model: string): Promise<void> {
-    const p = this.settings.providers.find((x) => x.id === this.settings.activeProviderId);
-    if (!p || !model) return;
-    p.model = model;
+  /** Bind completions to a pool provider/model (instruction bar and settings). */
+  async setGenerationModel(providerId: string, model: string): Promise<void> {
+    const p = this.settings.providers.find((x) => x.id === providerId);
+    if (!p) return;
+    this.settings.generationProviderId = providerId;
+    this.settings.generationModel = model;
+    if (model) p.model = model;
+    await this.saveSettings();
+  }
+
+  /** Bind summaries to a pool provider/model (Summary recall). */
+  async setSummaryModel(providerId: string, model: string): Promise<void> {
+    if (!this.settings.providers.some((x) => x.id === providerId)) return;
+    this.settings.summaryProviderId = providerId;
+    this.settings.summaryModel = model;
     await this.saveSettings();
   }
 
@@ -475,11 +486,46 @@ export default class GhostwriterPlugin extends Plugin {
     return models;
   }
 
+  /** Fetch every pool provider's models, flattened for aggregated pickers. */
+  async fetchAllModels(force = false): Promise<AggregatedModel[]> {
+    const providers = [...this.settings.providers];
+    const results = await Promise.all(
+      providers.map(async (p) => {
+        try {
+          return { p, models: await this.fetchProviderModels(p.id, force) };
+        } catch (err) {
+          console.warn(`[ghostwriter] fetch models failed for ${p.name || p.id}`, err);
+          return { p, models: [] as string[] };
+        }
+      })
+    );
+    const out: AggregatedModel[] = [];
+    for (const { p, models } of results) {
+      for (const model of models) {
+        out.push({ providerId: p.id, providerName: p.name || p.id, model });
+      }
+    }
+    return out;
+  }
+
   /** The cached model list for a provider, if any (no network request). */
   cachedProviderModels(providerId: string): string[] | null {
     const p = this.settings.providers.find((x) => x.id === providerId);
     if (!p) return null;
     return this.modelCache.get(`${p.apiBaseUrl}\n${p.apiKey}`) ?? null;
+  }
+
+  /** Cached models across all providers (no network request). */
+  cachedAllModels(): AggregatedModel[] {
+    const out: AggregatedModel[] = [];
+    for (const p of this.settings.providers) {
+      const models = this.cachedProviderModels(p.id);
+      if (!models) continue;
+      for (const model of models) {
+        out.push({ providerId: p.id, providerName: p.name || p.id, model });
+      }
+    }
+    return out;
   }
 
   async saveSettings() {

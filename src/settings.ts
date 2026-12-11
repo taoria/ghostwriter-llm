@@ -45,6 +45,13 @@ export interface ProviderProfile {
   model: string;
 }
 
+/** A model together with the pool provider that serves it (for aggregated pickers). */
+export interface AggregatedModel {
+  providerId: string;
+  providerName: string;
+  model: string;
+}
+
 /**
  * A note pinned into every completion prompt ("global context"). The note does
  * not have to be the current one. Its content is rendered according to the
@@ -89,6 +96,8 @@ export interface ModeProfile {
   summaryMaxWords: number;
   summaryTemperature: number;
   summaryInputChars: number;
+  /** Provider from the pool used for summaries ("" = the generation provider). */
+  summaryProviderId: string;
   /** Tag whose content is captured as thinking/CoT and stripped from the completion. */
   cotTag: string;
   /** Tag wrapping the final completion text. */
@@ -123,6 +132,7 @@ export const MODE_KEYS = [
   "summaryMaxWords",
   "summaryTemperature",
   "summaryInputChars",
+  "summaryProviderId",
   "cotTag",
   "completionTag",
   "stripTags",
@@ -132,7 +142,12 @@ export const MODE_KEYS = [
 
 export interface GhostwriterSettings {
   providers: ProviderProfile[];
+  /** Provider currently being edited in settings (also the fallback for the others). */
   activeProviderId: string;
+  /** Provider that serves completions. */
+  generationProviderId: string;
+  /** Model used for completions ("" = the provider's own model). */
+  generationModel: string;
   /** All writing presets. */
   modes: ModeProfile[];
   /** Id of the mode whose values are mirrored into the top-level fields below. */
@@ -151,6 +166,8 @@ export interface GhostwriterSettings {
   summary: string;
   summaryEnabled: boolean;
   summaryFolder: string;
+  /** Provider from the pool used for summaries ("" = the generation provider). */
+  summaryProviderId: string;
   summaryModel: string;
   summaryMaxTokens: number;
   summaryMaxWords: number;
@@ -482,6 +499,7 @@ export function defaultModeProfiles(lang: PromptLanguage): ModeProfile[] {
       adjacentNoteChars: 1500,
       adjacentTotalChars: 12000,
       summaryEnabled: true,
+      summaryProviderId: "",
       summaryModel: "gpt-4o-mini",
       summaryMaxTokens: 4096,
       summaryMaxWords: 100,
@@ -513,6 +531,7 @@ export function defaultModeProfiles(lang: PromptLanguage): ModeProfile[] {
       adjacentNoteChars: 1500,
       adjacentTotalChars: 120000,
       summaryEnabled: true,
+      summaryProviderId: "",
       summaryModel: "glm-5.3-flash",
       summaryMaxTokens: 81920,
       summaryMaxWords: 2000,
@@ -544,6 +563,7 @@ export function defaultModeProfiles(lang: PromptLanguage): ModeProfile[] {
       adjacentNoteChars: 1500,
       adjacentTotalChars: 12000,
       summaryEnabled: false,
+      summaryProviderId: "",
       summaryModel: "gpt-4o-mini",
       summaryMaxTokens: 4096,
       summaryMaxWords: 100,
@@ -604,6 +624,8 @@ export function cloneModeFromSettings(s: GhostwriterSettings, name: string): Mod
 export const DEFAULT_SETTINGS: GhostwriterSettings = {
   providers: [],
   activeProviderId: "",
+  generationProviderId: "",
+  generationModel: "",
   modes: defaultModeProfiles("en"),
   activeModeId: MODE_IDS.note,
   promptLanguage: "en",
@@ -618,6 +640,7 @@ export const DEFAULT_SETTINGS: GhostwriterSettings = {
   summary: "",
   summaryEnabled: true,
   summaryFolder: "summaries",
+  summaryProviderId: "",
   summaryModel: "gpt-4o-mini",
   summaryMaxTokens: 4096,
   summaryMaxWords: 100,
@@ -661,6 +684,32 @@ export function activeProvider(s: GhostwriterSettings): ProviderProfile {
   const p = s.providers.find((x) => x.id === s.activeProviderId) ?? s.providers[0];
   if (p) return p;
   throw new Error("No provider profile configured (Settings → Providers)");
+}
+
+/** The pool provider that serves completions (falls back to the edited/active provider). */
+export function generationProvider(s: GhostwriterSettings): ProviderProfile {
+  const p =
+    s.providers.find((x) => x.id === s.generationProviderId) ??
+    s.providers.find((x) => x.id === s.activeProviderId) ??
+    s.providers[0];
+  if (p) return p;
+  throw new Error("No provider profile configured (Settings → Providers)");
+}
+
+/** Model used for completions; "" means the generation provider's own model. */
+export function generationModelId(s: GhostwriterSettings): string {
+  return (s.generationModel ?? "").trim() || generationProvider(s).model;
+}
+
+/** The pool provider that serves summaries ("" = the generation provider). */
+export function summaryProvider(s: GhostwriterSettings): ProviderProfile {
+  const p = s.providers.find((x) => x.id === s.summaryProviderId);
+  return p ?? generationProvider(s);
+}
+
+/** Model used for summaries; "" means the summary provider's own model. */
+export function summaryModelId(s: GhostwriterSettings): string {
+  return (s.summaryModel ?? "").trim() || summaryProvider(s).model;
 }
 
 /**
@@ -778,6 +827,7 @@ function coerceModeNumbers(m: ModeProfile): void {
   m.stripTags = normalizeTagList(m.stripTags).filter(
     (t) => t !== m.cotTag && t !== m.completionTag
   );
+  if (typeof m.summaryProviderId !== "string") m.summaryProviderId = "";
   if (typeof m.inNoteSummaryPrompt !== "string") m.inNoteSummaryPrompt = DEFAULT_NOVEL_SUMMARY_PROMPT_EN;
 }
 
@@ -864,6 +914,10 @@ export function migrateSettings(raw: unknown): GhostwriterSettings {
   }
   const active = s.providers.find((p) => p.id === s.activeProviderId) ?? s.providers[0];
   s.activeProviderId = active.id;
+
+  const genId = typeof data.generationProviderId === "string" ? data.generationProviderId : "";
+  s.generationProviderId = s.providers.some((p) => p.id === genId) ? genId : active.id;
+  s.generationModel = typeof data.generationModel === "string" ? data.generationModel : active.model;
 
   s.promptLanguage = data.promptLanguage === "en" || data.promptLanguage === "zh"
     ? data.promptLanguage
